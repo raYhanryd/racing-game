@@ -1,79 +1,77 @@
-// The screenshot scenes behind ?shot=start|play|end. Each one plays the real rules forward from a
-// fresh world for a fixed number of steps, steered by a simple autopilot (look ahead each way the
-// paddle could move, keep clear of blocks, chase the lowest coin when that is safe), so the frame
-// is what a short game really looks like and the same seed always gives the same frame.
-import { FIELD, PLAYER, STEP } from './config.js';
-import { EVENT_OVER, KIND_BLOCK } from './world.js';
-import { SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
+// The four staged screenshots behind ?shot=race|start|drift|finish. Each one builds a fresh race
+// and plays the real rules forward under the autopilot until the frame it wants arrives, then
+// hands the race back frozen: main.js stops stepping and paints it twice. The staging never
+// draws anything itself and never invents a pose, so a frame is a frame the game could have
+// reached with a player at the wheel.
 
-const START_SECONDS = 5;
-const PLAY_SECONDS = 26;
-const END_LIMIT_SECONDS = 600;
-/**
- * How far ahead, in seconds, the autopilot checks each way it could move: the play scene's pilot
- * looks well ahead and keeps all its lives; the end scene's looks only a moment ahead, so it is
- * caught out once the blocks speed up, as a hurried player is.
- */
-const HORIZON_PLAY = 0.7;
-const HORIZON_END = 0.25;
-const SAMPLE = 1 / 30;
-const DIRECTIONS = [0, -1, 1];
-/** Extra room, each side, it keeps between the paddle and a block. */
-const MARGIN = 10;
+import { STEP } from './config.js';
+import { LIGHTS_AT, stepRace } from './race.js';
+import { driveCar } from './ai.js';
 
-/** Seconds until moving in `direction` (-1, 0, 1) runs the paddle into a block; Infinity when it never does. */
-function timeToHit(state, direction, horizon) {
-  const player = state.player;
-  for (let t = SAMPLE; t <= horizon; t += SAMPLE) {
-    const x = Math.min(FIELD.width - player.width, Math.max(0, player.x + direction * PLAYER.speed * t));
-    for (let index = 0; index < state.items.length; index += 1) {
-      const item = state.items[index];
-      if (!item.active || item.kind !== KIND_BLOCK) continue;
-      const y = item.y + item.speed * t;
-      if (y + item.height > player.y && y < player.y + player.height && item.x < x + player.width + MARGIN && item.x + item.width > x - MARGIN) return t;
-    }
-  }
-  return Infinity;
+export const SHOT_NAMES = ['race', 'start', 'drift', 'finish'];
+
+/** One step of the whole field under the rivals' own brains. */
+function advance(race) {
+  const controls = race.cars.map((car, index) => driveCar(race.drivers[index], car, race.cars, race.track, STEP));
+  stepRace(race, controls, STEP);
 }
 
-/** Of the safe ways to move, the one toward the lowest coin (or the centre); else the one that is hit last. */
-function autopilot(state, horizon) {
-  const player = state.player;
-  let coin = null;
-  for (let index = 0; index < state.items.length; index += 1) {
-    const item = state.items[index];
-    if (item.active && item.kind !== KIND_BLOCK && (coin === null || item.y > coin.y)) coin = item;
-  }
-  const target = coin === null ? FIELD.width / 2 : coin.x + coin.width / 2;
-  const centre = player.x + player.width / 2;
-  const wanted = target > centre + 8 ? 1 : target < centre - 8 ? -1 : 0;
-  let best = wanted;
-  let bestTime = timeToHit(state, wanted, horizon);
-  for (let index = 0; index < DIRECTIONS.length && bestTime !== Infinity; index += 1) {
-    const time = timeToHit(state, DIRECTIONS[index], horizon);
-    if (time > bestTime) {
-      bestTime = time;
-      best = DIRECTIONS[index];
-    }
-  }
-  return best;
+/** Where a car is on the circuit: the segment it is on and how far along that segment. */
+function place(car, track) {
+  const sample = track.samples[car.index];
+  return { segment: sample.seg, frac: sample.frac, s: sample.s };
 }
 
 /**
- * Set `world` to the named scene (start, play or end; any other name is start) and return the
- * screen to draw over it and the best score to show.
+ * Stage `name` on `race` and return the view the renderer needs. The autopilot is left running
+ * only until the condition is met; after this returns nothing moves again.
  */
-export function stageShot(name, world) {
-  world.reset();
-  if (name !== 'play' && name !== 'end') {
-    for (let index = 0; index < START_SECONDS / STEP; index += 1) world.step(STEP, 0, true);
-    return { screen: SCREEN_TITLE, best: 0 };
+export function stageShot(name, race, options = {}) {
+  const track = race.track;
+  const player = race.cars[0];
+
+  if (name === 'start') {
+    // The grid waiting on the fifth lamp: four cars staggered, every light red.
+    while (race.phase === 'lights' && race.lights < LIGHTS_AT.length) advance(race);
+    return { screen: 'racing', shot: 'start', seed: options.seed ?? 1, clock: 0 };
   }
-  const limit = name === 'end' ? END_LIMIT_SECONDS : PLAY_SECONDS;
-  const horizon = name === 'end' ? HORIZON_END : HORIZON_PLAY;
-  for (let index = 0; index < limit / STEP; index += 1) {
-    if (world.step(STEP, autopilot(world.state, horizon), false) & EVENT_OVER) break;
+
+  if (name === 'drift') {
+    // Brakes later than anyone should: the rear steps out at the north hairpin, and the player is
+    // running in the pack rather than clear of it, so the HUD has a gap to report.
+    race.drivers[0].pace = 0.945;
+    race.drivers[0].brakeUse = 1.24;
+    for (let i = 0; i < 5400; i += 1) {
+      advance(race);
+      const here = place(player, track);
+      // Sliding, in the hairpin, with the pack up the road: the HUD has a gap to report.
+      let clear = true;
+      for (const other of race.cars) {
+        if (other !== player && Math.hypot(other.x - player.x, other.y - player.y) < 210) clear = false;
+      }
+      if (here.segment === 'north-hairpin' && player.slip > 110 && player.marking && clear) break;
+    }
+    return { screen: 'racing', shot: 'drift', seed: options.seed ?? 1, clock: 0 };
   }
-  const over = world.state.lives === 0;
-  return { screen: over ? SCREEN_OVER : SCREEN_PLAY, best: world.state.score };
+
+  if (name === 'finish') {
+    // A last lap with the bit between its teeth, then the frame a third of a second after the
+    // flag: the gantry overhead, the final position on the panel, the car just over the line.
+    race.drivers[0].pace = 1.045;
+    race.drivers[0].brakeUse = 1;
+    for (let i = 0; i < 6000; i += 1) {
+      advance(race);
+      if (player.finished) break;
+    }
+    for (let i = 0; i < Math.round(0.34 / STEP); i += 1) advance(race);
+    return { screen: 'finished', shot: 'finish', seed: options.seed ?? 1, clock: 0 };
+  }
+
+  // race (and any unknown name): lap 2 of 3, broadside in the east sweeper, whole circuit in frame.
+  for (let i = 0; i < 6000; i += 1) {
+    advance(race);
+    const here = place(player, track);
+    if (player.lap === 2 && here.segment === 'east-bend' && here.frac > 0.4 && here.frac < 0.62 && player.speed > 380) break;
+  }
+  return { screen: 'racing', shot: 'race', seed: options.seed ?? 1, clock: 0 };
 }
