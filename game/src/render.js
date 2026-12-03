@@ -797,7 +797,7 @@ export function createRenderer(canvas) {
       const x = WIDTH / 2 - 194 + i * 104;
       context.fillStyle = car.spec.body;
       context.fillRect(x, HEIGHT - 56, 10, 10);
-      text(`${car.place} ${car.spec.name.split(' ')[1]}`, x + 16, HEIGHT - 46, 14, car === player ? PALETTE.text : PALETTE.muted, 'left', '700');
+      text(`${car.place} ${car.spec.name}`, x + 16, HEIGHT - 46, 14, car === player ? PALETTE.text : PALETTE.muted, 'left', '700');
       const behind = (leader.progress - car.progress) / 520;
       text(car.finished ? formatTime(car.finishTime) : car === leader ? 'LEADER' : `+${behind.toFixed(1)}s`, x + 16, HEIGHT - 30, 11, PALETTE.muted, 'left', '500');
     });
